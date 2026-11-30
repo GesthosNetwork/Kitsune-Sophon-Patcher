@@ -46,8 +46,6 @@ public static class Manifest
         if (TryDeserializeDocument(protobufBytes, out ManifestDocument? document, out string parseErrors))
             return document!;
 
-        // Some Sophon servers provide an uncompressed protobuf manifest. Keep a fallback
-        // for compressed manifests that do not use the standard frame magic at byte zero.
         if (!isZstd)
         {
             try
@@ -304,8 +302,7 @@ public static class Manifest
                         existing.UncompressedSize != currentMetadata.UncompressedSize ||
                         !existing.UncompressedMd5.Equals(currentMetadata.UncompressedMd5, StringComparison.OrdinalIgnoreCase))
                     {
-                        throw new InvalidDataException(
-                            $"Manifest contains inconsistent physical chunk metadata for '{manifestChunk.Id}'.");
+                        throw new InvalidDataException($"Manifest contains inconsistent physical chunk metadata for '{manifestChunk.Id}'.");
                     }
                 }
             }
@@ -334,8 +331,7 @@ public static class Manifest
         {
             if (chunk.Offset != expectedOffset)
             {
-                throw new InvalidDataException(
-                    $"Chunk ranges for '{entry.TargetFile}' contain a gap or overlap at offset {expectedOffset:N0}.");
+                throw new InvalidDataException($"Chunk ranges for '{entry.TargetFile}' contain a gap or overlap at offset {expectedOffset:N0}.");
             }
             expectedOffset = checked(chunk.Offset + chunk.UncompressedSize);
         }

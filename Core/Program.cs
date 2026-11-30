@@ -20,6 +20,9 @@ internal static class Program
     private static readonly string AppVersion =
         ApplicationAssembly.GetName().Version?.ToString(3) ?? "Unknown";
 
+    private static readonly HashSet<string> GeneratedHashFiles =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static async Task<int> Main(string[] args)
     {
         Console.OutputEncoding = new UTF8Encoding(false);
@@ -307,19 +310,26 @@ internal static class Program
         if (artifacts.Count == 0)
             throw new InvalidDataException("No extractable entries were found in the LDiff manifest.");
 
+        if (!isChunkManifest)
+            CleanupOldHashFiles(applicationDirectory, artifacts);
+
         int physicalChunkCount = artifacts
             .SelectMany(entry => entry.Chunks)
             .Select(chunk => chunk.Id)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Count();
+
         var chunkStore = new ChunkStore(applicationDirectory);
+
         int availableChunkCount = artifacts
             .SelectMany(entry => entry.Chunks)
             .Select(chunk => chunk.Id)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Count(chunkId => File.Exists(chunkStore.GetChunkPath(chunkId)));
+
         int newFileCount = artifacts.Count(entry => entry.IsNewFile && !entry.IsFolder);
         int hdiffCount = artifacts.Count(entry => !entry.IsNewFile);
+
         int completeChunkFiles = isChunkManifest
             ? artifacts.Count(entry => !entry.IsFolder && entry.Chunks.All(chunk => File.Exists(chunkStore.GetChunkPath(chunk.Id))))
             : 0;
@@ -328,6 +338,7 @@ internal static class Program
         Console.WriteLine(isChunkManifest
             ? $"[INFO] Physical chunk files available: {availableChunkCount:N0}/{physicalChunkCount:N0}"
             : $"[INFO] Physical chunk files: {physicalChunkCount:N0}");
+
         if (isChunkManifest)
             Console.WriteLine($"[INFO] Files with all chunks available: {completeChunkFiles:N0}/{newFileCount:N0}");
         else
@@ -335,6 +346,7 @@ internal static class Program
             Console.WriteLine($"[INFO] HDiff entries: {hdiffCount:N0}");
             Console.WriteLine($"[INFO] New-file entries: {newFileCount:N0}");
         }
+
         Console.WriteLine();
 
         SetTitle("Extracting LDiff...");
@@ -343,11 +355,13 @@ internal static class Program
             : "[INFO] Extracting LDiff segments and new files...");
 
         var extractor = new Extract();
+
         ExtractSummary extractionSummary = isChunkManifest
             ? await extractor.ExtractChunkManifestAsync(artifacts, applicationDirectory)
             : await extractor.ExtractAsync(artifacts, applicationDirectory);
 
         PatchSummary patchSummary = new(0, 0, 0);
+
         if (isChunkManifest)
         {
             Console.WriteLine("[INFO] Sophon Chunk files are complete files; HDiff patch application is not required.");
@@ -360,13 +374,245 @@ internal static class Program
         {
             SetTitle("Applying HDiff patches...");
             Console.WriteLine("[INFO] Starting HDiff patch application...");
-            patchSummary = await Patch.ApplyAvailableAsync(applicationDirectory, hpatchzPath, extractionSummary.ExtractedEntries, artifacts);
+
+            patchSummary = await Patch.ApplyAvailableAsync(
+                applicationDirectory, hpatchzPath, extractionSummary.ExtractedEntries, artifacts);
         }
 
-        return new InputSummary(artifacts.Count, physicalChunkCount, extractionSummary, patchSummary);
+        RememberGeneratedHashFiles(applicationDirectory, extractionSummary.ExtractedEntries);
+
+        return new InputSummary(
+            artifacts.Count, physicalChunkCount, extractionSummary, patchSummary);
     }
 
-    private static void EnsureProcessSucceeded(InputSummary summary, string processName, bool extractOnly)
+    private static void CleanupOldHashFiles(
+        string applicationDirectory,
+        IReadOnlyCollection<SophonChunkFile> artifacts)
+    {
+        string root = Path.GetFullPath(applicationDirectory);
+
+        var currentHashOutputs = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+
+        var protectedSources = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+
+        var patchedPckTargets = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (SophonChunkFile entry in artifacts)
+        {
+            if (entry.IsFolder)
+                continue;
+
+            string outputPath = GetManifestOutputPath(entry);
+
+            if (IsHashFile(outputPath))
+            {
+                currentHashOutputs.Add(ResolveManifestPath(root, outputPath, "hash output"));
+            }
+
+            if (!entry.IsNewFile &&
+                IsHashFile(entry.SourceFile))
+            {
+                protectedSources.Add(ResolveManifestPath(root, entry.SourceFile, "source"));
+            }
+
+            if (entry.IsNewFile || entry.IsChunkManifestFile)
+                continue;
+
+            string target = !string.IsNullOrWhiteSpace(entry.TargetFile)
+                ? entry.TargetFile
+                : entry.File;
+
+            if (!IsPckFile(target))
+                continue;
+
+            patchedPckTargets.Add(ResolveManifestPath(root, target, "PCK target"));
+        }
+
+        if (patchedPckTargets.Count == 0)
+            return;
+
+        foreach (string pckPath in patchedPckTargets)
+        {
+            string? directory = Path.GetDirectoryName(pckPath);
+
+            if (string.IsNullOrWhiteSpace(directory) ||
+                !Directory.Exists(directory))
+            {
+                continue;
+            }
+
+            string pckName = Path.GetFileNameWithoutExtension(pckPath);
+
+            string[] oldHashFiles = Directory
+                .EnumerateFiles(directory, "*", SearchOption.TopDirectoryOnly)
+                .Where(filePath => IsHashFileForPck(filePath, pckName))
+                .Select(Path.GetFullPath)
+                .Where(filePath => !currentHashOutputs.Contains(filePath))
+                .Where(filePath => !protectedSources.Contains(filePath))
+                .Where(filePath => !GeneratedHashFiles.Contains(filePath))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            foreach (string oldHashFile in oldHashFiles)
+            {
+                DeleteOldHashFile(root, oldHashFile);
+            }
+        }
+    }
+
+    private static void RememberGeneratedHashFiles(
+        string applicationDirectory,
+        IReadOnlyCollection<SophonChunkFile> extractedEntries)
+    {
+        string root = Path.GetFullPath(applicationDirectory);
+
+        foreach (SophonChunkFile entry in extractedEntries)
+        {
+            if (entry.IsFolder ||
+                (!entry.IsNewFile && !entry.IsChunkManifestFile))
+            {
+                continue;
+            }
+
+            string outputPath = GetManifestOutputPath(entry);
+
+            if (!IsHashFile(outputPath))
+                continue;
+
+            string fullPath = ResolveManifestPath(root, outputPath, "generated target");
+
+            GeneratedHashFiles.Add(fullPath);
+        }
+    }
+
+    private static string GetManifestOutputPath(SophonChunkFile entry)
+    {
+        if (entry.IsChunkManifestFile)
+        {
+            return !string.IsNullOrWhiteSpace(entry.TargetFile)
+                ? entry.TargetFile
+                : entry.File;
+        }
+
+        if (entry.IsNewFile)
+        {
+            return !string.IsNullOrWhiteSpace(entry.File)
+                ? entry.File
+                : entry.TargetFile;
+        }
+
+        return !string.IsNullOrWhiteSpace(entry.TargetFile)
+            ? entry.TargetFile
+            : entry.File;
+    }
+
+    private static bool IsHashFileForPck(
+        string filePath,
+        string pckName)
+    {
+        if (!IsHashFile(filePath))
+            return false;
+
+        string fileName = Path.GetFileNameWithoutExtension(filePath);
+        string prefix = pckName + "_";
+
+        if (!fileName.StartsWith(
+            prefix,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string hashPart = fileName[prefix.Length..];
+
+        return hashPart.Length > 0 &&
+            !hashPart.Contains('_');
+    }
+
+    private static void DeleteOldHashFile(
+        string root,
+        string fullPath)
+    {
+        try
+        {
+            if (!File.Exists(fullPath))
+                return;
+
+            FileAttributes attributes = File.GetAttributes(fullPath);
+            bool wasReadOnly = (attributes & FileAttributes.ReadOnly) != 0;
+
+            if (wasReadOnly)
+            {
+                File.SetAttributes(fullPath, attributes & ~FileAttributes.ReadOnly);
+            }
+
+            try
+            {
+                File.Delete(fullPath);
+            }
+            catch
+            {
+                if (wasReadOnly && File.Exists(fullPath))
+                    File.SetAttributes(fullPath, attributes);
+
+                throw;
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new IOException(
+                $"Could not remove obsolete .hash file '{Path.GetRelativePath(root, fullPath)}'. " +
+                "Extraction was stopped to prevent mixing old and new hash files.", ex);
+        }
+    }
+
+    private static bool IsHashFile(string? path)
+    {
+        return !string.IsNullOrWhiteSpace(path) &&
+            Path.GetExtension(path).Equals(".hash", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsPckFile(string? path)
+    {
+        return !string.IsNullOrWhiteSpace(path) &&
+            Path.GetExtension(path).Equals(".pck", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string ResolveManifestPath(
+        string root,
+        string relativePath,
+        string description)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            throw new InvalidDataException($"Manifest {description} path cannot be empty.");
+        }
+
+        string fullPath = Path.GetFullPath(
+            Path.Combine(root, relativePath));
+
+        string rootPrefix = root.TrimEnd(
+            Path.DirectorySeparatorChar,
+            Path.AltDirectorySeparatorChar)
+            + Path.DirectorySeparatorChar;
+
+        if (!fullPath.StartsWith(
+            rootPrefix,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException($"Manifest {description} path escapes the application directory: '{relativePath}'.");
+        }
+
+        return fullPath;
+    }
+
+    private static void EnsureProcessSucceeded(
+        InputSummary summary,
+        string processName,
+        bool extractOnly)
     {
         if (summary.Extraction.FailedFiles > 0 ||
             (summary.Extraction.SkippedFiles > 0 && summary.Extraction.ExtractedEntries.Count == 0) ||
@@ -440,12 +686,15 @@ internal static class Program
             var chunkIds = chunks
                 .Select(chunk => chunk.Id)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
             int availableChunks = chunks.Count(chunk =>
                 File.Exists(chunkStore.GetChunkPath(chunk.Id)));
+
             int validChunks = chunks.Count(chunk =>
                 chunkStore.HasChunk(chunk.Id, chunk.CompressedSize));
 
-            candidates.Add(new SourceVersionCandidate(version, chunkIds, availableChunks, validChunks));
+            candidates.Add(new SourceVersionCandidate(
+                version, chunkIds, availableChunks, validChunks));
         }
 
         if (candidates.Count == 0)
@@ -454,6 +703,7 @@ internal static class Program
         HashSet<string> allChunkIds = candidates
             .SelectMany(candidate => candidate.ChunkIds)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
         HashSet<string> cachedChunkIds = Directory
             .EnumerateFiles(chunkDirectory, "*", SearchOption.TopDirectoryOnly)
             .Select(Path.GetFileName)
@@ -464,6 +714,7 @@ internal static class Program
         SourceVersionCandidate[] matchingCandidates = candidates
             .Where(candidate => cachedChunkIds.Count > 0 && cachedChunkIds.All(candidate.ChunkIds.Contains))
             .ToArray();
+
         SourceVersionCandidate[] completeCandidates = candidates
             .Where(candidate => candidate.ValidChunks == candidate.ChunkIds.Count)
             .ToArray();
@@ -500,6 +751,7 @@ internal static class Program
             Console.WriteLine(
                 $"[INFO] Source version detected from LDiff cache: {selected.Version} " +
                 $"({cachedChunkIds.Count:N0} matching chunk files).");
+
             return selected.Version;
         }
 
@@ -507,6 +759,7 @@ internal static class Program
         {
             string candidateDetails = string.Join(", ", candidates.Select(candidate =>
                 $"{candidate.Version} ({candidate.ValidChunks:N0}/{candidate.ChunkIds.Count:N0} chunks size-verified)"));
+
             throw new InvalidDataException(
                 "Could not identify a source version from the LDiff cache. " +
                 $"Recognized chunk files: {cachedChunkIds.Count:N0}. Candidates: {candidateDetails}. " +
@@ -514,9 +767,11 @@ internal static class Program
         }
 
         Console.WriteLine("[INPUT] The available LDiff chunks match multiple source versions:");
+
         for (int index = 0; index < selectable.Length; index++)
         {
             SourceVersionCandidate candidate = selectable[index];
+
             Console.WriteLine(
                 $"  [{index + 1}] {candidate.Version} " +
                 $"({candidate.AvailableChunks:N0}/{candidate.ChunkIds.Count:N0} chunks found)");
@@ -525,9 +780,12 @@ internal static class Program
         while (true)
         {
             Console.Write("Enter selection: ");
+
             string? value = Console.ReadLine();
+
             if (int.TryParse(value, out int selection) && selection >= 1 && selection <= selectable.Length)
                 return selectable[selection - 1].Version;
+
             Console.WriteLine("[WARNING] Invalid selection. Try again.");
         }
     }

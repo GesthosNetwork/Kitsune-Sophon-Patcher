@@ -5,17 +5,17 @@ A lightweight tool for extracting Sophon LDiff update data, applying HDiffPatch 
 
 ## Compile Instructions
 
-1. Install the [.NET 11.0 SDK](https://dotnet.microsoft.com/download/dotnet/11.0).  
-2. Run `Compile.bat`  
-3. Output will be in `bin` folder.
-
+1. Install the [.NET 11.0 SDK](https://dotnet.microsoft.com/download/dotnet/11.0).
+2. Run `Compile.bat`.
+3. Output will be in the `bin` folder.
 
 ## How to use
 
-1. Place `SophonPatcher.exe`, the ldiff folder (containing the chunk files), and the manifest file in the same directory as the game's executable.
-   For example:
+1. Place `SophonPatcher.exe`, the `ldiff` folder (containing the chunk files), and the manifest file in the same directory as the game's executable.
 
-```
+For example:
+
+```text
 ├── ldiff/
 │   ├── 8e4fa912116c2d47_73824b34872655ab42f97ecdf8a8ce34
 │   ├── 94106d9dad9fd201_8ca9d67c7434395ebefaf88233c15223
@@ -31,7 +31,7 @@ A lightweight tool for extracting Sophon LDiff update data, applying HDiffPatch 
 └── SophonPatcher.exe
 ```
 
-```
+```text
 ├── ldiff/
 │   ├── 74cf4ad4c3433b9a_884570691ad2c996b0be70ff6a77d285
 │   ├── 7d4e53eb53c76637_812ea08b4ff526e6e57be47fae068a5e
@@ -49,10 +49,10 @@ A lightweight tool for extracting Sophon LDiff update data, applying HDiffPatch 
 ├── UnityPlayer.dll
 ├── version_info
 ├── ZenlessZoneZero.exe
-├── SophonPatcher.exe
+└── SophonPatcher.exe
 ```
 
-```
+```text
 ├── ldiff/
 │   ├── 8986170f4b11aa26_1ef5a583d07d0761035b73e09380800e
 │   ├── f2b621f3c83498d5_e0bc21d1f6722e6dcdcb0b6962337ab9
@@ -74,7 +74,7 @@ ZIP, RAR, and 7z archives are supported. You can bundle the `ldiff` folder (cont
 
 For example:
 
-```
+```text
 ├── GenshinImpact_Data/
 ├── Audio_English(US)_pkg_version
 ├── config.ini
@@ -88,44 +88,42 @@ For example:
 └── SophonPatcher.exe
 ```
 
-Archives without LDiff + manifest are treated as regular content archives and extracted directly.
+Archives without LDiff data and a manifest are treated as regular content archives and extracted directly.
 
 2. Run `SophonPatcher.exe`.
 
 - Overview of the update process:
 
-  ```text
-  LDiff update
-          |
-          v
-  Read manifest and physical chunks
-          |
-          v
-  Extract HDiff segments and new-file payloads
-          |
-          v
-  Apply HDiff patches to existing files
-          |
-          v
-  Validate target size and MD5
-          |
-          v
-  Verify package files
-  ```
+```text
+LDiff update
+        |
+        v
+Read manifest and physical chunks
+        |
+        v
+Extract HDiff segments and reconstruct new-file payloads
+        |
+        v
+Apply HDiff patches to existing files
+        |
+        v
+Validate target size and MD5
+        |
+        v
+Verify package files
+```
 
-After an patching has been processed successfully, ldiff folder and manifest file are auto-removed to free disk space.
-
+After an update has been processed successfully, the `ldiff` folder and manifest file are automatically removed to free disk space.
 
 ## Command-line reference
 
 | Command | Description |
 |---|---|
-| `SophonPatcher.exe --extract` or `-e` | Reconstruct complete files from Chunk manifests or extract Patch-manifest data only; skip HDiff application and final verification. |
+| `SophonPatcher.exe --extract` or `-e` | Extract Patch-manifest data only, including reconstructing HDiff-encoded new files, or reconstruct complete files from Chunk manifests. Skip HDiff application and final verification. |
 | `SophonPatcher.exe --verify` or `-v` | Verify game files only; do not apply patches. |
 | `SophonPatcher.exe --help` or `-h` | Display available options and usage information. |
 
-With no arguments, the application runs the full Extract chunk files and Patch workflow. If no archives are found, it looks for `ldiff` folder + manifest file.
-
+With no arguments, the application runs the full extraction and patching workflow, followed by final file verification. If no archives are found, it looks for an existing `ldiff` folder and manifest file.
 
 ## Notes
 
@@ -133,25 +131,29 @@ With no arguments, the application runs the full Extract chunk files and Patch w
 - Each LDiff archive is processed separately because its manifest and `ldiff` cache are extracted into the same game directory.
 - Extracted archive contents are written to the game directory.
 - Final verification is skipped when no supported `pkg_version` files are found.
-- Both Sophon Chunk manifests and Sophon Patch manifests are supported. Chunk manifests reconstruct complete files directly from their Zstandard chunks; files with missing chunks are skipped, while present chunks and reconstructed files are checksum-validated.
-- Patch manifests continue to use the existing source-version selection, HDiff extraction, patch application, and verification workflow.
-- Replaced protobuf-net with a focused Protocol Buffers wire reader, removing its reflection-based trim-warning source without warning suppression.
+- Both Sophon Chunk manifests and Sophon Patch manifests are supported.
+- Chunk manifests reconstruct complete files directly from their Zstandard-compressed chunks. Files with missing chunks are skipped, while available chunks and reconstructed files are checksum-validated.
+- Patch manifests use source-version selection, HDiff segment extraction, patch application, and final verification.
+- New-file payloads in Patch manifests can contain either raw file data or HDiff-encoded data. Raw payloads are extracted directly, while `HDIFF13&zstd` payloads are reconstructed through HDiffPatch.
+- Reconstructed new files are validated against their declared target size and MD5 before being committed to the output directory.
+- HDiffPatch is also used to apply updates to existing files.
+- The built-in Protocol Buffers wire-format reader replaces protobuf-net, removing its reflection-based serializer path and associated trimming concerns without warning suppression.
 - Game and version compatibility still depends on the manifest and payload formats used by the update. Not every game or release has necessarily been tested.
 
 ## Changelog
 
-### v1.0.2
+### v1.0.3
 
-- Replaced protobuf-net manifest deserialization with a built-in Protocol Buffers wire-format reader.
-- Removed the protobuf-net dependency and its reflection-based serializer path to make manifest parsing compatible with `PublishTrimmed`.
-- Retained support for both Sophon Chunk and Sophon Patch manifest formats.
-- Kept the existing Chunk reconstruction, checksum validation, and Patch/HDiff workflows.
+- Improved extraction of new-file payloads in Sophon Patch manifests.
+- Added support for reconstructing `HDIFF13&zstd` new-file payloads through HDiffPatch.
+- Fixed extraction failures caused by treating HDiff-encoded new-file payloads as standalone Zstandard frames.
+- Retained direct extraction and checksum validation for raw new-file payloads.
+- Preserved Sophon Chunk reconstruction, source-version selection, HDiff patch application, and final verification workflows.
 
 
 ## Disclaimer
 
 This project is developed and maintained independently. It is not affiliated with, endorsed by, or associated with HoYoverse, Cognosphere, or any game developer, publisher, or official launcher. The software is intended for personal update management, testing, research, and archival purposes. Users are responsible for obtaining and using their game update data lawfully.
-
 
 ## Credits
 

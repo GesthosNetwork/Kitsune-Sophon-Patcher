@@ -84,7 +84,6 @@ public sealed class SophonChunk
     public long Unknown { get; set; }
 }
 
-// Native Sophon Chunk manifest data models.
 public sealed class SophonChunkManifest
 {
     public List<SophonChunkManifestFile> Files { get; set; } = new();
