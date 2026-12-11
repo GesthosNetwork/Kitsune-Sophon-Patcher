@@ -63,7 +63,7 @@ public sealed class Extract
         var errors = new List<string>();
         int failed = 0;
 
-        ProgressBar.Report("EXTRACT", 0, allFiles.Count);
+        ProgressBar.Report("EXTRACT", 0, allFiles.Count, decimalPlaces: 2);
 
         try
         {
@@ -132,7 +132,7 @@ public sealed class Extract
                 {
                     if (itemFinished)
                     {
-                        ProgressBar.Report("EXTRACT", index + 1, allFiles.Count, $"{entryKind}: {entry.File}");
+                        ProgressBar.Report("EXTRACT", index + 1, allFiles.Count, $"{entryKind}: {entry.File}", decimalPlaces: 2);
                     }
                 }
             }
@@ -213,7 +213,7 @@ public sealed class Extract
             return new ExtractSummary(extracted, 0, 0);
         }
 
-        ProgressBar.Report("EXTRACT", 0, files.Count);
+        ProgressBar.Report("EXTRACT", 0, files.Count, decimalPlaces: 2);
 
         try
         {
@@ -284,7 +284,7 @@ public sealed class Extract
                 {
                     if (itemFinished)
                     {
-                        ProgressBar.Report("EXTRACT", index + 1, files.Count, $"CHUNK: {entry.TargetFile}");
+                        ProgressBar.Report("EXTRACT", index + 1, files.Count, $"CHUNK: {entry.TargetFile}", decimalPlaces: 2);
                     }
                 }
             }

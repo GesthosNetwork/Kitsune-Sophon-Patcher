@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace SophonPatcher.Core;
 
 internal static class Logger
@@ -14,18 +16,21 @@ internal static class ProgressBar
     private static bool _lineActive;
     private static int _lastLineLength;
 
-    public static void Report(string stage, int completed, int total, string? detail = null)
+    public static void Report(string stage, int completed, int total, string? detail = null, int decimalPlaces = 1)
     {
         double percent = total <= 0
             ? 100d
             : Math.Clamp(completed * 100d / total, 0d, 100d);
 
-        ReportPercent(stage, percent, total <= 0 ? "Complete" : $"{completed:N0}/{total:N0}");
+        ReportPercent(stage, percent, total <= 0 ? "Complete" : $"{completed:N0}/{total:N0}", decimalPlaces: decimalPlaces);
     }
 
-    public static void ReportPercent(string stage, double percent, string? count = null, string? detail = null)
+    public static void ReportPercent(string stage, double percent, string? count = null, string? detail = null, int decimalPlaces = 1)
     {
         percent = Math.Clamp(percent, 0d, 100d);
+        decimalPlaces = Math.Clamp(decimalPlaces, 0, 6);
+        string formattedPercent = percent.ToString($"F{decimalPlaces}", CultureInfo.InvariantCulture)
+            .PadLeft(decimalPlaces + 4);
         int filled = Math.Clamp((int)Math.Floor(BarWidth * percent / 100d), 0, BarWidth);
         string completed = new string('=', filled);
         bool showPointer = filled < BarWidth;
@@ -34,7 +39,7 @@ internal static class ProgressBar
         string remaining = new string('.', remainingCount);
 
         string bar = completed + pointer + remaining;
-        string line = $"[{stage}] [{bar}] {percent,5:0.0}%";
+        string line = $"[{stage}] [{bar}] {formattedPercent}%";
 
         if (!string.IsNullOrWhiteSpace(count))
             line += $" ({count})";
@@ -49,7 +54,7 @@ internal static class ProgressBar
                 Console.Write(completed + pointer);
                 Console.ResetColor();
                 Console.Write(remaining);
-                Console.Write("] " + $"{percent,5:0.0}%");
+                Console.Write("] " + formattedPercent + "%");
                 if (!string.IsNullOrWhiteSpace(count))
                     Console.Write($" ({count})");
 
@@ -66,7 +71,7 @@ internal static class ProgressBar
             }
         }
 
-        global::Program.SetTitle($"{stage} {percent:0.0}%");
+        global::Program.SetTitle($"{stage} {formattedPercent.Trim()}%");
     }
 
     public static void WriteLine(string message = "")

@@ -9,13 +9,14 @@ A lightweight tool for extracting Sophon LDiff update data, applying HDiffPatch 
 2. Run `Compile.bat`.
 3. Output will be in the `bin` folder.
 
+
 ## How to use
 
 1. Place `SophonPatcher.exe`, the `ldiff` folder (containing the chunk files), and the manifest file in the same directory as the game's executable.
 
 For example:
 
-```text
+```
 ├── ldiff/
 │   ├── 8e4fa912116c2d47_73824b34872655ab42f97ecdf8a8ce34
 │   ├── 94106d9dad9fd201_8ca9d67c7434395ebefaf88233c15223
@@ -31,7 +32,7 @@ For example:
 └── SophonPatcher.exe
 ```
 
-```text
+```
 ├── ldiff/
 │   ├── 74cf4ad4c3433b9a_884570691ad2c996b0be70ff6a77d285
 │   ├── 7d4e53eb53c76637_812ea08b4ff526e6e57be47fae068a5e
@@ -52,7 +53,7 @@ For example:
 └── SophonPatcher.exe
 ```
 
-```text
+```
 ├── ldiff/
 │   ├── 8986170f4b11aa26_1ef5a583d07d0761035b73e09380800e
 │   ├── f2b621f3c83498d5_e0bc21d1f6722e6dcdcb0b6962337ab9
@@ -70,11 +71,11 @@ For example:
 
 The manifest can be named `manifest` or `manifest_<hash>_<hash>`.
 
-ZIP, RAR, and 7z archives are supported. You can bundle the `ldiff` folder (containing the chunk files) and the `manifest` file into a single archive. When you run `SophonPatcher.exe`, the archive contents will be extracted directly into the game folder.
+ZIP, RAR, 7z, and TAR.GZ (`.tar.gz` or `.tgz`) archives are supported. TAR.GZ archives are decompressed in two stages: the gzip layer is expanded first, then the resulting TAR archive is extracted into the game folder. You can bundle the `ldiff` folder (containing the chunk files) and the `manifest` file into a single archive. When you run `SophonPatcher.exe`, the archive contents will be extracted directly into the game folder.
 
 For example:
 
-```text
+```
 ├── GenshinImpact_Data/
 ├── Audio_English(US)_pkg_version
 ├── config.ini
@@ -94,7 +95,7 @@ Archives without LDiff data and a manifest are treated as regular content archiv
 
 - Overview of the update process:
 
-```text
+```
 LDiff update
         |
         v
@@ -115,19 +116,23 @@ Verify package files
 
 After an update has been processed successfully, the `ldiff` folder and manifest file are automatically removed to free disk space.
 
+
 ## Command-line reference
 
 | Command | Description |
 |---|---|
 | `SophonPatcher.exe --extract` or `-e` | Extract Patch-manifest data only, including reconstructing HDiff-encoded new files, or reconstruct complete files from Chunk manifests. Skip HDiff application and final verification. |
-| `SophonPatcher.exe --verify` or `-v` | Verify game files only; do not apply patches. |
+| `SophonPatcher.exe --verify` or `-v` | Verify all supported package manifests; do not apply patches. |
+| `SophonPatcher.exe --verify --pkg_version` | Verify only the specified package manifest. The manifest name can be any filename in the game directory. |
+| `SophonPatcher.exe -v --Audio_Japanese_pkg_version` | Alias form for verifying only the specified package manifest. |
 | `SophonPatcher.exe --help` or `-h` | Display available options and usage information. |
 
-With no arguments, the application runs the full extraction and patching workflow, followed by final file verification. If no archives are found, it looks for an existing `ldiff` folder and manifest file.
+With no arguments, the application runs the full extraction and patching workflow when an archive or an existing `ldiff` folder with a manifest is present. When neither is found, it automatically switches to verify-only mode.
+
 
 ## Notes
 
-- All `.zip`, `.rar`, and `.7z` files beside `SophonPatcher.exe` are treated as update archives. Move unrelated archives out of the game folder before running the application.
+- All `.zip`, `.rar`, `.7z`, `.tar.gz`, and `.tgz` files beside `SophonPatcher.exe` are treated as update archives. Move unrelated archives out of the game folder before running the application.
 - Each LDiff archive is processed separately because its manifest and `ldiff` cache are extracted into the same game directory.
 - Extracted archive contents are written to the game directory.
 - Final verification is skipped when no supported `pkg_version` files are found.
@@ -140,20 +145,23 @@ With no arguments, the application runs the full extraction and patching workflo
 - The built-in Protocol Buffers wire-format reader replaces protobuf-net, removing its reflection-based serializer path and associated trimming concerns without warning suppression.
 - Game and version compatibility still depends on the manifest and payload formats used by the update. Not every game or release has necessarily been tested.
 
+
 ## Changelog
 
-### v1.0.3
+### v1.0.4
 
-- Improved extraction of new-file payloads in Sophon Patch manifests.
-- Added support for reconstructing `HDIFF13&zstd` new-file payloads through HDiffPatch.
-- Fixed extraction failures caused by treating HDiff-encoded new-file payloads as standalone Zstandard frames.
-- Retained direct extraction and checksum validation for raw new-file payloads.
-- Preserved Sophon Chunk reconstruction, source-version selection, HDiff patch application, and final verification workflows.
+- Added automatic verify-only mode when the application is launched without arguments and no supported archive or existing LDiff input is found.
+- Added targeted package verification with `--verify --<manifest_name>` and the `-v` alias, allowing a single package manifest to be verified independently.
+- Fixed false unlisted-file detection during targeted verification by comparing installed files against entries from all available package manifests, while keeping integrity checks limited to the selected manifest.
+- Added support for `.tar.gz` and `.tgz` archives.
+- Added automatic removal of `SDKCaches` and `webCaches` before verification.
+- Updated progress output to display percentages with two decimal places. 
 
 
 ## Disclaimer
 
 This project is developed and maintained independently. It is not affiliated with, endorsed by, or associated with HoYoverse, Cognosphere, or any game developer, publisher, or official launcher. The software is intended for personal update management, testing, research, and archival purposes. Users are responsible for obtaining and using their game update data lawfully.
+
 
 ## Credits
 

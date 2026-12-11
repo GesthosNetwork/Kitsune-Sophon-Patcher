@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 
 namespace SophonPatcher.Core;
@@ -8,7 +10,7 @@ public sealed record ArchiveInput(string ManifestPath, string ChunkDirectory, st
 public static class Archive
 {
     private static readonly HashSet<string> SupportedExtensions =
-        new(StringComparer.OrdinalIgnoreCase) { ".zip", ".rar", ".7z" };
+        new(StringComparer.OrdinalIgnoreCase) { ".zip", ".rar", ".7z", ".tgz" };
 
     public static string[] FindArchives(string applicationDirectory)
     {
@@ -17,10 +19,16 @@ public static class Archive
             throw new DirectoryNotFoundException($"Application directory not found: {root}");
 
         return Directory.EnumerateFiles(root, "*", SearchOption.TopDirectoryOnly)
-            .Where(path => SupportedExtensions.Contains(Path.GetExtension(path)))
+            .Where(IsSupportedArchive)
             .OrderBy(GetArchivePriority)
             .ThenBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
             .ToArray();
+    }
+
+    public static bool HasExistingInput(string applicationDirectory)
+    {
+        string root = Path.GetFullPath(applicationDirectory);
+        return Directory.Exists(Path.Combine(root, "ldiff")) || FindManifestFiles(root).Length > 0;
     }
 
     public static void EnsureNoPendingInput(string applicationDirectory)
@@ -52,7 +60,10 @@ public static class Archive
 
         EnsureNoPendingInput(root);
         ProgressBar.WriteLine($"[INFO] Extracting archive: {Path.GetFileName(fullArchivePath)}");
-        await ExtractHereAsync(sevenZipPath, fullArchivePath, root, cancellationToken);
+        if (IsTarGZipArchive(fullArchivePath))
+            await ExtractTarGZipAsync(sevenZipPath, fullArchivePath, root, cancellationToken);
+        else
+            await ExtractHereAsync(sevenZipPath, fullArchivePath, root, cancellationToken);
         ProgressBar.WriteLine("[INFO] Archive extraction to disk completed.\n");
     }
 
@@ -74,7 +85,7 @@ public static class Archive
         return new ArchiveInput(manifestPath!, chunkDirectory, Path.GetFullPath(archivePath));
     }
 
-    public static ArchiveInput ResolveExisting(string applicationDirectory)
+    public static ArchiveInput? ResolveExisting(string applicationDirectory)
     {
         string root = Path.GetFullPath(applicationDirectory);
         string chunkDirectory = Path.Combine(root, "ldiff");
@@ -87,9 +98,7 @@ public static class Archive
         }
 
         if (!hasChunks)
-        {
-            throw new FileNotFoundException("No supported archive or extracted LDiff input was found beside sophonpatcher.exe.");
-        }
+            return null;
 
         return new ArchiveInput(manifestPath!, chunkDirectory, null);
     }
@@ -167,6 +176,77 @@ public static class Archive
         }
     }
 
+    private static bool IsSupportedArchive(string archivePath)
+    {
+        string name = Path.GetFileName(archivePath);
+        return SupportedExtensions.Contains(Path.GetExtension(archivePath)) ||
+               name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsTarGZipArchive(string archivePath)
+    {
+        string name = Path.GetFileName(archivePath);
+        return name.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase) ||
+               name.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static async Task ExtractTarGZipAsync(
+        string sevenZipPath,
+        string archivePath,
+        string outputDirectory,
+        CancellationToken cancellationToken)
+    {
+        string temporaryDirectory = Path.Combine(Path.GetTempPath(), $"KitsuneSophonPatcher_{Guid.NewGuid():N}");
+
+        Directory.CreateDirectory(temporaryDirectory);
+
+        try
+        {
+            string archiveName = Path.GetFileName(archivePath);
+            string tarName = archiveName.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+                ? archiveName[..^3]
+                : $"{Path.GetFileNameWithoutExtension(archiveName)}.tar";
+            string tarPath = Path.Combine(temporaryDirectory, tarName);
+
+            await using (var input = new FileStream(
+                archivePath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                131072,
+                FileOptions.Asynchronous | FileOptions.SequentialScan))
+            {
+                using var gzip = new GZipStream(input, CompressionMode.Decompress, leaveOpen: true);
+                await using var output = new FileStream(
+                    tarPath,
+                    FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None,
+                    131072,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+
+                await gzip.CopyToAsync(output, cancellationToken);
+            }
+
+            await ExtractHereAsync(sevenZipPath, tarPath, outputDirectory, cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                foreach (string file in Directory.EnumerateFiles(
+                    temporaryDirectory, "*", SearchOption.AllDirectories))
+                {
+                    try { File.SetAttributes(file, FileAttributes.Normal); }
+                    catch {}
+                }
+
+                Directory.Delete(temporaryDirectory, recursive: true);
+            }
+            catch {}
+        }
+    }
+
     private static int GetArchivePriority(string archivePath)
     {
         string name = Path.GetFileName(archivePath);
@@ -235,17 +315,24 @@ public static class Archive
         startInfo.ArgumentList.Add("-aoa");
         startInfo.ArgumentList.Add("-bsp1");
 
+        ProgressBar.ReportPercent("ARCHIVE", 0, "Starting", decimalPlaces: 2);
+        using ArchiveProgressTracker? tracker = await CreateArchiveProgressTrackerAsync(
+            sevenZipPath, archivePath, outputDirectory, cancellationToken);
         using var process = new Process { StartInfo = startInfo };
+        using var progressCancellation = new CancellationTokenSource();
+        Task progressTask = tracker?.RunAsync(progressCancellation.Token) ?? Task.CompletedTask;
+
         try
         {
             if (!process.Start())
                 throw new InvalidOperationException("The 7-Zip process could not be started.");
 
-            ProgressBar.ReportPercent("ARCHIVE", 0, "Starting");
             Task<string> stdoutTask = ReadStandardOutputWithProgressAsync(
-                process.StandardOutput, cancellationToken);
+                process.StandardOutput, tracker, cancellationToken);
             Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
             await process.WaitForExitAsync(cancellationToken);
+            progressCancellation.Cancel();
+            await progressTask;
             string stdout = await stdoutTask;
             string stderr = await stderrTask;
 
@@ -260,7 +347,10 @@ public static class Archive
                     (string.IsNullOrWhiteSpace(details) ? string.Empty : Environment.NewLine + details));
             }
 
-            ProgressBar.ReportPercent("ARCHIVE", 100, "Complete");
+            if (tracker is not null)
+                tracker.ReportComplete();
+            else
+                ProgressBar.ReportPercent("ARCHIVE", 100, "Complete", decimalPlaces: 2);
             ProgressBar.End();
         }
         catch (OperationCanceledException)
@@ -273,14 +363,77 @@ public static class Archive
             catch {}
             throw;
         }
+        finally
+        {
+            progressCancellation.Cancel();
+            try { await progressTask; }
+            catch {}
+        }
+    }
+
+    private static async Task<ArchiveProgressTracker?> CreateArchiveProgressTrackerAsync(
+        string sevenZipPath,
+        string archivePath,
+        string outputDirectory,
+        CancellationToken cancellationToken)
+    {
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = sevenZipPath,
+            WorkingDirectory = outputDirectory,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8
+        };
+
+        startInfo.ArgumentList.Add("l");
+        startInfo.ArgumentList.Add("-slt");
+        startInfo.ArgumentList.Add("-ba");
+        startInfo.ArgumentList.Add("-sccUTF-8");
+        startInfo.ArgumentList.Add(archivePath);
+
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+                return null;
+
+            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+            await process.WaitForExitAsync(cancellationToken);
+            string listing = await stdoutTask;
+            await stderrTask;
+
+            if (process.ExitCode != 0)
+                return null;
+
+            return ArchiveProgressTracker.Create(outputDirectory, listing);
+        }
+        catch (OperationCanceledException)
+        {
+            try
+            {
+                if (!process.HasExited)
+                    process.Kill(entireProcessTree: true);
+            }
+            catch {}
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static async Task<string> ReadStandardOutputWithProgressAsync(
         StreamReader reader,
+        ArchiveProgressTracker? tracker,
         CancellationToken cancellationToken)
     {
         var output = new StringBuilder();
-        var digits = new StringBuilder(3);
+        var digits = new StringBuilder(8);
         char[] buffer = new char[1024];
 
         while (true)
@@ -296,15 +449,25 @@ public static class Archive
 
                 if (char.IsDigit(current))
                 {
-                    if (digits.Length < 3)
+                    if (digits.Length < 8)
                         digits.Append(current);
                     else
                         digits.Clear();
                 }
-                else if (current == '%' && digits.Length > 0 &&
-                         int.TryParse(digits.ToString(), out int percent) && percent is >= 0 and <= 100)
+                else if ((current == '.' || current == ',') && digits.Length > 0 &&
+                         !digits.ToString().Contains('.') && !digits.ToString().Contains(','))
                 {
-                    ProgressBar.ReportPercent("ARCHIVE", percent);
+                    digits.Append('.');
+                }
+                else if (current == '%' && digits.Length > 0 &&
+                         double.TryParse(digits.ToString(), System.Globalization.NumberStyles.AllowDecimalPoint,
+                             System.Globalization.CultureInfo.InvariantCulture, out double percent) &&
+                         percent is >= 0d and <= 100d)
+                {
+                    if (tracker is null)
+                        ProgressBar.ReportPercent("ARCHIVE", percent, decimalPlaces: 2);
+                    else
+                        tracker.ReportFallbackPercent(percent);
                     digits.Clear();
                 }
                 else
@@ -315,5 +478,210 @@ public static class Archive
         }
 
         return output.ToString();
+    }
+
+    private sealed class ArchiveProgressTracker : IDisposable
+    {
+        private readonly FileSystemWatcher _watcher;
+        private readonly Dictionary<string, long> _files;
+        private readonly Dictionary<string, long> _observedSizes = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, byte> _trackedFiles = new(StringComparer.OrdinalIgnoreCase);
+        private readonly object _sync = new();
+        private readonly long _totalBytes;
+        private long _completedBytes;
+        private double _fallbackPercent;
+        private int _watcherFailed;
+        private string? _lastReportedPercent;
+
+        private ArchiveProgressTracker(string outputDirectory, Dictionary<string, long> files)
+        {
+            _files = files;
+            _totalBytes = files.Values.Sum();
+            _watcher = new FileSystemWatcher(outputDirectory)
+            {
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
+                InternalBufferSize = 65536
+            };
+            _watcher.Created += (_, e) => MarkChanged(e.FullPath);
+            _watcher.Changed += (_, e) => MarkChanged(e.FullPath);
+            _watcher.Deleted += (_, e) => MarkChanged(e.FullPath);
+            _watcher.Renamed += (_, e) =>
+            {
+                MarkChanged(e.OldFullPath);
+                MarkChanged(e.FullPath);
+            };
+            _watcher.Error += (_, _) => Interlocked.Exchange(ref _watcherFailed, 1);
+            _watcher.EnableRaisingEvents = true;
+        }
+
+        public static ArchiveProgressTracker? Create(string outputDirectory, string listing)
+        {
+            var files = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+            string root = Path.GetFullPath(outputDirectory);
+            string rootPrefix = root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string? path = null;
+            string? folder = null;
+            string? attributes = null;
+            long size = -1;
+
+            void AddEntry()
+            {
+                bool isDirectory = folder == "+" ||
+                    (attributes?.TrimStart().StartsWith("D", StringComparison.Ordinal) ?? false);
+                if (path is null || isDirectory || size < 0)
+                    return;
+
+                try
+                {
+                    string relativePath = path.Replace('/', Path.DirectorySeparatorChar)
+                        .Replace('\\', Path.DirectorySeparatorChar);
+                    if (Path.IsPathRooted(relativePath))
+                        return;
+
+                    string fullPath = Path.GetFullPath(Path.Combine(root, relativePath));
+                    if (fullPath.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase))
+                        files.TryAdd(fullPath, size);
+                }
+                catch {}
+            }
+
+            foreach (string line in listing.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                int separator = line.IndexOf(" = ", StringComparison.Ordinal);
+                if (separator < 0)
+                    continue;
+
+                string key = line[..separator];
+                string value = line[(separator + 3)..];
+
+                if (key.Equals("Path", StringComparison.Ordinal))
+                {
+                    AddEntry();
+                    path = value;
+                    folder = null;
+                    attributes = null;
+                    size = -1;
+                }
+                else if (key.Equals("Folder", StringComparison.Ordinal))
+                {
+                    folder = value;
+                }
+                else if (key.Equals("Attributes", StringComparison.Ordinal))
+                {
+                    attributes = value;
+                }
+                else if (key.Equals("Size", StringComparison.Ordinal) &&
+                         long.TryParse(value, System.Globalization.NumberStyles.Integer,
+                             System.Globalization.CultureInfo.InvariantCulture, out long parsedSize))
+                {
+                    size = parsedSize;
+                }
+            }
+
+            AddEntry();
+            if (files.Count == 0 || files.Values.Sum() <= 0)
+                return null;
+
+            try
+            {
+                return new ArchiveProgressTracker(root, files);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public async Task RunAsync(CancellationToken cancellationToken)
+        {
+            try
+            {
+                while (true)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Refresh();
+
+                    double percent;
+                    lock (_sync)
+                    {
+                        percent = _totalBytes <= 0
+                            ? 0d
+                            : Math.Clamp(_completedBytes * 100d / _totalBytes, 0d, 100d);
+                        if (Volatile.Read(ref _watcherFailed) != 0)
+                            percent = Math.Max(percent, _fallbackPercent);
+                    }
+
+                    string formattedPercent = percent.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                    if (!string.Equals(formattedPercent, _lastReportedPercent, StringComparison.Ordinal))
+                    {
+                        ProgressBar.ReportPercent("ARCHIVE", percent, decimalPlaces: 2);
+                        _lastReportedPercent = formattedPercent;
+                    }
+
+                    await Task.Delay(100, cancellationToken);
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) {}
+        }
+
+        public void ReportFallbackPercent(double percent)
+        {
+            lock (_sync)
+                _fallbackPercent = Math.Max(_fallbackPercent, Math.Clamp(percent, 0d, 100d));
+        }
+
+        public void ReportComplete()
+        {
+            Refresh();
+            ProgressBar.ReportPercent("ARCHIVE", 100, "Complete", decimalPlaces: 2);
+        }
+
+        private void MarkChanged(string path)
+        {
+            try
+            {
+                string fullPath = Path.GetFullPath(path);
+                if (_files.ContainsKey(fullPath))
+                    _trackedFiles.TryAdd(fullPath, 0);
+            }
+            catch {}
+        }
+
+        private void Refresh()
+        {
+            foreach (string path in _trackedFiles.Keys)
+            {
+                if (!_files.TryGetValue(path, out long expectedSize))
+                {
+                    _trackedFiles.TryRemove(path, out _);
+                    continue;
+                }
+
+                long currentSize = 0;
+                bool exists = false;
+                try
+                {
+                    if (File.Exists(path))
+                    {
+                        exists = true;
+                        currentSize = Math.Min(new FileInfo(path).Length, expectedSize);
+                    }
+                }
+                catch {}
+
+                lock (_sync)
+                {
+                    _observedSizes.TryGetValue(path, out long previousSize);
+                    _observedSizes[path] = currentSize;
+                    _completedBytes = Math.Max(0, _completedBytes + currentSize - previousSize);
+                }
+
+                if (!exists || currentSize >= expectedSize)
+                    _trackedFiles.TryRemove(path, out _);
+            }
+        }
+
+        public void Dispose() => _watcher.Dispose();
     }
 }

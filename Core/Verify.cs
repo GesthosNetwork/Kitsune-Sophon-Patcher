@@ -41,20 +41,25 @@ internal static class Verify
     public static bool WasSkipped { get; private set; }
     public static bool CleanupFailed { get; private set; }
 
-    public static bool Run(bool cleanupUnlistedFiles = true, bool deleteUnlistedDirectoryOnSuccess = false)
+    public static bool Run(bool cleanupUnlistedFiles = true, bool deleteUnlistedDirectoryOnSuccess = false, string? manifestName = null)
     {
         HasUnlistedFiles = false;
         WasSkipped = false;
         CleanupFailed = false;
         global::Program.SetTitle("Verifying files...");
+        DeleteGameCaches();
 
         var failures = new List<string>();
         var expectedFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        List<string> manifests = PkgFiles.Where(File.Exists).ToList();
+        List<string> manifests = manifestName is null
+            ? PkgFiles.Where(File.Exists).ToList()
+            : File.Exists(manifestName) ? [manifestName] : [];
 
         if (manifests.Count == 0)
         {
-            Logger.Warning("No pkg_version files found.");
+            Logger.Warning(manifestName is null
+                ? "No pkg_version files found."
+                : $"Package manifest '{manifestName}' was not found.");
             WasSkipped = true;
             global::Program.SetTitle("Verification skipped");
             return true;
@@ -62,6 +67,10 @@ internal static class Verify
 
         foreach (string manifest in manifests)
             LoadExpectedFiles(manifest, expectedFiles);
+
+        var registeredFiles = new HashSet<string>(expectedFiles, StringComparer.OrdinalIgnoreCase);
+        foreach (string packageManifest in PkgFiles.Where(File.Exists))
+            LoadExpectedFiles(packageManifest, registeredFiles);
 
         int total = 0;
         int ok = 0;
@@ -79,7 +88,7 @@ internal static class Verify
             md5Fail += stats.Md5Fail;
         }
 
-        List<string> unlistedFiles = FindUnlistedFiles(expectedFiles);
+        List<string> unlistedFiles = FindUnlistedFiles(registeredFiles);
         string? reportName = null;
 
         if (failures.Count > 0 || unlistedFiles.Count > 0)
@@ -129,6 +138,117 @@ internal static class Verify
             global::Program.SetTitle("Completed successfully");
 
         return succeeded;
+    }
+
+    private static void DeleteGameCaches()
+    {
+        try
+        {
+            string root = Path.GetFullPath(AppContext.BaseDirectory);
+            string[] cacheNames = ["SDKCaches", "webCaches"];
+            var pendingDirectories = new Stack<string>();
+            pendingDirectories.Push(root);
+
+            while (pendingDirectories.Count > 0)
+            {
+                string currentDirectory = pendingDirectories.Pop();
+                string[] directories;
+
+                try
+                {
+                    directories = Directory.GetDirectories(currentDirectory);
+                }
+                catch
+                {
+                    continue;
+                }
+
+                foreach (string directoryPath in directories)
+                {
+                    if (cacheNames.Contains(Path.GetFileName(directoryPath), StringComparer.OrdinalIgnoreCase))
+                    {
+                        DeleteCacheDirectory(directoryPath);
+                        continue;
+                    }
+
+                    try
+                    {
+                        if ((File.GetAttributes(directoryPath) & FileAttributes.ReparsePoint) == 0)
+                            pendingDirectories.Push(directoryPath);
+                    }
+                    catch {}
+                }
+            }
+        }
+        catch {}
+    }
+
+    private static void DeleteCacheDirectory(string directoryPath)
+    {
+        var pendingDirectories = new Stack<string>();
+        var cacheDirectories = new List<string>();
+        pendingDirectories.Push(directoryPath);
+
+        while (pendingDirectories.Count > 0)
+        {
+            string currentDirectory = pendingDirectories.Pop();
+            cacheDirectories.Add(currentDirectory);
+
+            string[] files;
+            try
+            {
+                files = Directory.GetFiles(currentDirectory);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (string file in files)
+            {
+                try
+                {
+                    EnsureWritableFile(file);
+                    File.Delete(file);
+                }
+                catch {}
+            }
+
+            string[] directories;
+            try
+            {
+                directories = Directory.GetDirectories(currentDirectory);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (string directory in directories)
+            {
+                try
+                {
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                    {
+                        Directory.Delete(directory);
+                        continue;
+                    }
+
+                    pendingDirectories.Push(directory);
+                }
+                catch {}
+            }
+        }
+
+        for (int index = cacheDirectories.Count - 1; index >= 0; index--)
+        {
+            try
+            {
+                EnsureWritableFile(cacheDirectories[index]);
+                Directory.Delete(cacheDirectories[index]);
+            }
+            catch {}
+        }
     }
 
     private static void LoadExpectedFiles(string manifest, HashSet<string> expectedFiles)
@@ -336,6 +456,7 @@ internal static class Verify
     {
         string lower = fileName.ToLowerInvariant();
         return lower.EndsWith(".zip") || lower.EndsWith(".7z") || lower.EndsWith(".rar") ||
+               lower.EndsWith(".tar.gz") || lower.EndsWith(".tgz") ||
                Regex.IsMatch(lower, @"\.(zip|7z|rar)\.\d+$") ||
                Regex.IsMatch(lower, @"\.part\d+\.rar$");
     }
@@ -408,7 +529,7 @@ internal static class Verify
         int md5Fail = 0;
 
         Logger.Info($"Processing {pkgFile} ...");
-        ProgressBar.Report("VERIFY", 0, total, pkgFile);
+        ProgressBar.Report("VERIFY", 0, total, pkgFile, decimalPlaces: 2);
 
         for (int i = 0; i < entries.Count; i++)
         {
@@ -454,7 +575,7 @@ internal static class Verify
             }
             finally
             {
-                ProgressBar.Report("VERIFY", index, total, entry.RemoteName);
+                ProgressBar.Report("VERIFY", index, total, entry.RemoteName, decimalPlaces: 2);
             }
         }
 

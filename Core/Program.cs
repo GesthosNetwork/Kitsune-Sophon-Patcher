@@ -40,9 +40,10 @@ internal static class Program
         Console.WriteLine();
 
         RunMode mode;
+        string? verifyManifestName;
         try
         {
-            mode = ParseMode(args);
+            mode = ParseMode(args, out verifyManifestName);
         }
         catch (ArgumentException ex)
         {
@@ -60,10 +61,17 @@ internal static class Program
         int exitCode = 0;
         try
         {
+            if (args.Length == 0 &&
+                Archive.FindArchives(applicationDirectory).Length == 0 &&
+                !Archive.HasExistingInput(applicationDirectory))
+            {
+                mode = RunMode.VerifyOnly;
+            }
+
             if (mode == RunMode.VerifyOnly)
             {
                 Console.WriteLine("[INFO] Verify-only mode enabled.");
-                bool verificationSucceeded = Verify.Run(cleanupUnlistedFiles: false, deleteUnlistedDirectoryOnSuccess: true);
+                bool verificationSucceeded = Verify.Run(cleanupUnlistedFiles: false, deleteUnlistedDirectoryOnSuccess: true, manifestName: verifyManifestName);
 
                 if (Verify.WasSkipped)
                 {
@@ -153,16 +161,23 @@ internal static class Program
                 }
                 else
                 {
-                    ArchiveInput input = Archive.ResolveExisting(applicationDirectory);
-                    InputSummary summary = await ProcessLdiffInputAsync(input, applicationDirectory, tools.HpatchzPath, extractOnly);
+                    ArchiveInput? input = Archive.ResolveExisting(applicationDirectory);
+                    if (input is not null)
+                    {
+                        InputSummary summary = await ProcessLdiffInputAsync(input, applicationDirectory, tools.HpatchzPath, extractOnly);
 
-                    EnsureProcessSucceeded(summary, "existing LDiff input", extractOnly);
+                        EnsureProcessSucceeded(summary, "existing LDiff input", extractOnly);
 
-                    if (!Archive.Cleanup(input))
-                        throw new IOException("Could not clean up the processed LDiff input.");
+                        if (!Archive.Cleanup(input))
+                            throw new IOException("Could not clean up the processed LDiff input.");
 
-                    Accumulate(summary);
-                    ldiffProcesses++;
+                        Accumulate(summary);
+                        ldiffProcesses++;
+                    }
+                    else
+                    {
+                        Console.WriteLine("[INFO] No archive or extracted LDiff input found. Nothing to process.");
+                    }
                 }
 
                 bool verificationSucceeded = true;
@@ -252,13 +267,28 @@ internal static class Program
         return exitCode;
     }
 
-    private static RunMode ParseMode(string[] args)
+    private static RunMode ParseMode(string[] args, out string? verifyManifestName)
     {
+        verifyManifestName = null;
+
         if (args.Length == 0)
             return RunMode.Full;
 
+        if (args.Length == 2 && (args[0].Equals("--verify", StringComparison.OrdinalIgnoreCase) || args[0].Equals("-v", StringComparison.OrdinalIgnoreCase)))
+        {
+            if (!args[1].StartsWith("--", StringComparison.Ordinal) || args[1].Length <= 2)
+                throw new ArgumentException("A package manifest name must follow --verify or -v.");
+
+            verifyManifestName = args[1][2..];
+            if (verifyManifestName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                !string.Equals(Path.GetFileName(verifyManifestName), verifyManifestName, StringComparison.Ordinal))
+                throw new ArgumentException("The package manifest name is invalid.");
+
+            return RunMode.VerifyOnly;
+        }
+
         if (args.Length > 1)
-            throw new ArgumentException("Only one command-line option can be used at a time.");
+            throw new ArgumentException("Only --verify or -v can be followed by a package manifest name.");
 
         return args[0].ToLowerInvariant() switch
         {
@@ -272,11 +302,13 @@ internal static class Program
     private static void PrintUsage()
     {
         Console.WriteLine("Usage:");
-        Console.WriteLine("  SophonPatcher.exe             Extract and patch (default)");
+        Console.WriteLine("  SophonPatcher.exe             Extract and patch when input exists; otherwise verify only");
         Console.WriteLine("  SophonPatcher.exe --extract   Extract only");
         Console.WriteLine("  SophonPatcher.exe -e          Alias for --extract");
-        Console.WriteLine("  SophonPatcher.exe --verify    Verify only");
+        Console.WriteLine("  SophonPatcher.exe --verify    Verify all package manifests");
         Console.WriteLine("  SophonPatcher.exe -v          Alias for --verify");
+        Console.WriteLine("  SophonPatcher.exe --verify --pkg_version  Verify one package manifest");
+        Console.WriteLine("  SophonPatcher.exe -v --pkg_version       Alias for targeted verification");
         Console.WriteLine("  SophonPatcher.exe --help      Show this help");
     }
 

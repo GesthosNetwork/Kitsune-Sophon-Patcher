@@ -65,7 +65,7 @@ public static class Patch
             .ToList();
         List<List<IGrouping<string, SophonChunkFile>>> batches = BuildPatchBatches(groups, root);
 
-        ProgressBar.Report("PATCH", 0, patches.Length);
+        ProgressBar.Report("PATCH", 0, patches.Length, decimalPlaces: 2);
 
         foreach (List<IGrouping<string, SophonChunkFile>> batch in batches)
         {
@@ -124,8 +124,7 @@ public static class Patch
 
                                 if (result.ExitCode != 0 || !File.Exists(temporaryOutputPath))
                                 {
-                                    throw new InvalidOperationException(
-                                        $"hpatchz exited with code {result.ExitCode}{DescribeExitCode(result.ExitCode)}.");
+                                    throw new InvalidOperationException($"hpatchz exited with code {result.ExitCode}{DescribeExitCode(result.ExitCode)}.");
                                 }
 
                                 string? targetMismatch = await ValidateFileAsync(
@@ -158,8 +157,7 @@ public static class Patch
                     {
                         if (sourceHadFailure.Contains(item.TargetPath))
                         {
-                            skipReasons["Kept source required by another unsuccessful patch"] =
-                                skipReasons.GetValueOrDefault("Kept source required by another unsuccessful patch") + 1;
+                            skipReasons["Kept source required by another unsuccessful patch"] = skipReasons.GetValueOrDefault("Kept source required by another unsuccessful patch") + 1;
                             TryDeleteFile(item.TemporaryOutputPath);
                             sourceHadFailure.Add(item.SourcePath);
                             failed++;
@@ -190,7 +188,7 @@ public static class Patch
                 }
 
                 processed += batch.Sum(group => group.Count());
-                ProgressBar.Report("PATCH", processed, patches.Length);
+                ProgressBar.Report("PATCH", processed, patches.Length, decimalPlaces: 2);
             }
             catch (OperationCanceledException)
             {
@@ -219,7 +217,7 @@ public static class Patch
             }
         }
 
-        ProgressBar.ReportPercent("PATCH", 100, $"{patches.Length:N0}/{patches.Length:N0}");
+        ProgressBar.ReportPercent("PATCH", 100, $"{patches.Length:N0}/{patches.Length:N0}", decimalPlaces: 2);
         ProgressBar.End();
         ProgressBar.WriteLine($"[SUMMARY] Patching finished. Successful={patched:N0}; Skipped={skipped:N0}; Failed={failed:N0}.");
 
